@@ -3,6 +3,10 @@ struct TupleRef
     n::Int
 end
 
+# Helper struct used in `derive_copyable_task_ir`. Value of a `PhiNode` which is undefined
+# when coming from a given predecessor.
+struct UndefinedPhi end
+
 # Unclear whether this is needed.
 get_value(x::GlobalRef) = getglobal(x.mod, x.name)
 get_value(x::QuoteNode) = x.value
@@ -408,6 +412,9 @@ function derive_copyable_task_ir(ir::BBCode)::Tuple{BBCode,Tuple,Vector{Any}}
     # 2. Construct a map between the ID of each block and the ID associated to its split.
     top_split_id_map = Dict{ID,ID}(b.id => x[1] for (b, x) in zip(ir.blocks, all_split_ids))
 
+    # `PhiNode`s refer to the original predecessors, so find them before step 3.
+    predecessor_map = compute_all_predecessors(ir)
+
     # 3. Update branch destinations to refer to the top split of each block.
     for block in ir.blocks
         t = terminator(block)
@@ -500,6 +507,10 @@ function derive_copyable_task_ir(ir::BBCode)::Tuple{BBCode,Tuple,Vector{Any}}
             #            set_ref_at!(refs, ref_ind_for_ID(%1), ID(%4))
             #            set_ref_at!(refs, ref_ind_for_ID(%2), ID(%5))
             #            set_ref_at!(refs, ref_ind_for_ID(%3), ID(%6))
+            #
+            # A `PhiNode` may have no value for some of the predecessors, in which case it
+            # is undefined (and never used) when coming from there. We make this explicit
+            # with an `UndefinedPhi`, which `set_ref_at!` does not store.
             if n == 1
                 # Find all PhiNodes in the block -- will definitely be in this split.
                 phi_inds = findall(x -> x.stmt isa IDPhiNode, bb.insts)
@@ -508,10 +519,17 @@ function derive_copyable_task_ir(ir::BBCode)::Tuple{BBCode,Tuple,Vector{Any}}
                 phi_ids = map(phi_inds) do n
                     phi = bb.insts[n].stmt
                     for i in eachindex(phi.values)
-                        isassigned(phi.values, i) || continue
+                        if !isassigned(phi.values, i)
+                            phi.values[i] = UndefinedPhi()
+                            continue
+                        end
                         v = phi.values[i]
                         v isa ID || continue
                         phi.values[i] = TupleRef(ssa_id_to_ref_index_map[v])
+                    end
+                    for pred in setdiff(predecessor_map[bb.id], phi.edges)
+                        push!(phi.edges, pred)
+                        push!(phi.values, UndefinedPhi())
                     end
                     phi_id = ID()
                     push!(inst_pairs, (phi_id, new_inst(phi, Any)))
@@ -939,6 +957,7 @@ end
     refs[n][] = val
     return nothing
 end
+@inline set_ref_at!(::R, ::Int, ::UndefinedPhi) where {R<:Tuple} = nothing
 
 # Helper used in `derive_copyable_task_ir`.
 @inline function set_resume_block!(refs::R, id::Int32) where {R<:Tuple}
