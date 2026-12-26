@@ -672,6 +672,25 @@ end
         @test_throws UndefVarError consume(t)
     end
 
+    # Regression test for https://github.com/TuringLang/Libtask.jl/issues/244
+    @testset "PhiNode without an edge from every predecessor" begin
+        function undef_phi_f(xs)
+            for x in xs
+                t = x isa Bool ? (x, 1) : (x, 2)
+                produce(t isa Tuple{Bool,Int} ? t[1] + t[2] : t[2])
+            end
+        end
+        # This used to throw a `TypeError` for `nothing`.
+        Libtask.TestUtils.Testcase(
+            "undefined PhiNode",
+            nothing,
+            (undef_phi_f, Union{Bool,Nothing}[true, nothing, false]),
+            nothing,
+            [2, 2, 1],
+            Libtask.TestUtils.none,
+        )()
+    end
+
     @testset "might_produce_if_sig_contains" begin
         @testset "concrete type" begin
             struct MyType end
